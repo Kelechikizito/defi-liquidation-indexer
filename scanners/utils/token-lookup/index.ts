@@ -90,12 +90,6 @@ const erc20Bytes32SymbolAbi = [
 
 const tokenMetadataCache = new Map<string, TokenMetadata>();
 
-export function resolveTokenSymbol(address: string, network: string): string {
-  if (!address || address === "N/A") return "N/A";
-  const networkMap = TOKEN_LOOKUP[network.toLowerCase()] ?? {};
-  return networkMap[address.toLowerCase()] ?? shortenAddress(address);
-}
-
 export async function resolveTokenMetadata(
   address: string,
   network: string,
@@ -125,7 +119,6 @@ export async function resolveTokenMetadata(
   const rpcClient = client ?? getPublicClient(networkKey);
   let symbol = staticSymbol;
   let decimals = staticDecimals;
-  let resolvedOnChain = false;
 
   if (rpcClient) {
     const tokenAddress = address as Address;
@@ -137,7 +130,6 @@ export async function resolveTokenMetadata(
           abi: erc20MetadataAbi,
           functionName: "symbol",
         });
-        resolvedOnChain = true;
       } catch {
         try {
           const bytes32Symbol = await rpcClient.readContract({
@@ -145,8 +137,7 @@ export async function resolveTokenMetadata(
             abi: erc20Bytes32SymbolAbi,
             functionName: "symbol",
           });
-          symbol = hexToString(bytes32Symbol, { size: 32 }).replace(/\0+$/, "");
-          resolvedOnChain = true;
+          symbol = hexToString(bytes32Symbol, { size: 32 });
         } catch {
           // Fall back to shortened address below
         }
@@ -162,7 +153,6 @@ export async function resolveTokenMetadata(
             functionName: "decimals",
           }),
         );
-        resolvedOnChain = true;
       } catch {
         // Fall back to 18 decimals below
       }
@@ -174,8 +164,8 @@ export async function resolveTokenMetadata(
     decimals: decimals ?? 18,
   };
 
-  // Only cache when we resolved real metadata (avoid caching transient RPC failures)
-  if (resolvedOnChain || staticSymbol !== undefined) {
+  // Only cache when both symbol and decimals resolved so partial RPC failures are retried
+  if (symbol !== undefined && decimals !== undefined) {
     tokenMetadataCache.set(cacheKey, metadata);
   }
 

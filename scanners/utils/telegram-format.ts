@@ -18,11 +18,16 @@ export interface LiquidationAlertOptions {
   debtDecimals?: number;
 }
 
+function escapeTelegramMarkdown(value: string): string {
+  return value.replace(/([_*`\[])/g, "\\$1");
+}
+
 function formatAssetDisplay(symbol: string, address: string): string {
+  const safeSymbol = escapeTelegramMarkdown(symbol || "N/A");
   if (address && address.startsWith("0x") && address.length >= 10) {
-    return `${symbol} \`${address.slice(0, 8)}...\``;
+    return `${safeSymbol} \`${address.slice(0, 8)}...\``;
   }
-  return symbol || "N/A";
+  return safeSymbol;
 }
 
 function formatTokenAmount(
@@ -79,7 +84,7 @@ export function formatLiquidationAlertMessage(
     const formattedDebt = formatTokenAmount(rawDebt, debtDecimals);
     if (formattedDebt !== null) {
       debtCoveredDisplay = hasUsableSymbol(debtSymbol)
-        ? `${formattedDebt} ${debtSymbol}`
+        ? `${formattedDebt} ${escapeTelegramMarkdown(debtSymbol)}`
         : formattedDebt;
     }
   } else if (args.usdValue !== undefined) {
@@ -100,7 +105,7 @@ export function formatLiquidationAlertMessage(
   );
   const collateralSeizedLine =
     formattedCollateral !== null
-      ? `\n*Collateral Seized:* ${formattedCollateral}${hasUsableSymbol(collateralSymbol) ? ` ${collateralSymbol}` : ""}`
+      ? `\n*Collateral Seized:* ${formattedCollateral}${hasUsableSymbol(collateralSymbol) ? ` ${escapeTelegramMarkdown(collateralSymbol)}` : ""}`
       : "";
 
   return `

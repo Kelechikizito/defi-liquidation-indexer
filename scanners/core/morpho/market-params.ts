@@ -1,53 +1,35 @@
 import type { Address, Hex, PublicClient } from "viem";
 import { morphoIdToMarketParamsAbi } from "../liquidation-event-abi.ts";
 
-export interface MorphoMarketParams {
+export interface MorphoMarketTokens {
   loanToken: Address;
   collateralToken: Address;
-  oracle: Address;
-  irm: Address;
-  lltv: bigint;
 }
 
-// Morpho Blue markets are immutable once created, so marketId -> params can be cached indefinitely
-const marketParamsCache = new Map<string, MorphoMarketParams>();
+// Morpho Blue markets are immutable once created, so marketId -> tokens can be cached indefinitely
+const marketTokensCache = new Map<string, MorphoMarketTokens>();
 
-export async function resolveMorphoMarketParams(
+async function resolveMorphoMarketTokens(
   client: Pick<PublicClient, "readContract">,
   morphoAddress: Address,
   chainId: number,
   marketId: Hex,
-): Promise<MorphoMarketParams | null> {
+): Promise<MorphoMarketTokens> {
   const cacheKey = `${chainId}:${marketId.toLowerCase()}`;
-  const cached = marketParamsCache.get(cacheKey);
+  const cached = marketTokensCache.get(cacheKey);
   if (cached) return cached;
 
-  try {
-    const result = await client.readContract({
-      address: morphoAddress,
-      abi: morphoIdToMarketParamsAbi,
-      functionName: "idToMarketParams",
-      args: [marketId],
-    });
+  // Let RPC errors propagate so the scanner retries the block range instead of persisting corrupt rows
+  const [loanToken, collateralToken] = await client.readContract({
+    address: morphoAddress,
+    abi: morphoIdToMarketParamsAbi,
+    functionName: "idToMarketParams",
+    args: [marketId],
+  });
 
-    const [loanToken, collateralToken, oracle, irm, lltv] = result;
-    const params: MorphoMarketParams = {
-      loanToken,
-      collateralToken,
-      oracle,
-      irm,
-      lltv,
-    };
-
-    marketParamsCache.set(cacheKey, params);
-    return params;
-  } catch (error) {
-    console.error(
-      `[Morpho] Failed to resolve market params for ${marketId} on chain ${chainId}:`,
-      error instanceof Error ? error.message : String(error),
-    );
-    return null;
-  }
+  const tokens: MorphoMarketTokens = { loanToken, collateralToken };
+  marketTokensCache.set(cacheKey, tokens);
+  return tokens;
 }
 
 export async function enrichMorphoLogs<
@@ -69,7 +51,7 @@ export async function enrichMorphoLogs<
 
   await Promise.all(
     Array.from(uniqueMarketIds).map((marketId) =>
-      resolveMorphoMarketParams(client, morphoAddress, chainId, marketId),
+      resolveMorphoMarketTokens(client, morphoAddress, chainId, marketId),
     ),
   );
 
@@ -77,17 +59,17 @@ export async function enrichMorphoLogs<
     const marketId = log.args?.id as Hex | undefined;
     if (!marketId) return log;
 
-    const params = marketParamsCache.get(
+    const tokens = marketTokensCache.get(
       `${chainId}:${marketId.toLowerCase()}`,
     );
-    if (!params) return log;
+    if (!tokens) return log;
 
     return {
       ...log,
       args: {
         ...log.args,
-        collateralAsset: params.collateralToken,
-        debtAsset: params.loanToken,
+        collateralAsset: tokens.collateralToken,
+        debtAsset: tokens.loanToken,
       },
     };
   });
