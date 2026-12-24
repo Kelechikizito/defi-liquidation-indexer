@@ -41,8 +41,8 @@ function normalizeRow(row: any) {
     morpho: {
       borrower: args.borrower,
       liquidator: args.caller,
-      collateralAsset: args.id ?? "Morpho Market",
-      debtAsset: "N/A",
+      collateralAsset: args.collateralAsset ?? args.id ?? "Morpho Market",
+      debtAsset: args.debtAsset ?? "N/A",
       debtRepaid: argsDecimal.repaidAssets,
       collateralSeized: argsDecimal.seizedAssets,
       badDebt: argsDecimal.badDebtAssets ?? "0",

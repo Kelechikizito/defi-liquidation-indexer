@@ -1,4 +1,7 @@
 {
+  "scripts": {
+    "test": "tsx --test tests/*.test.ts"
+  },
   "dependencies": {
     "@aave-dao/aave-address-book": "^4.48.1",
     "@hono/node-server": "^1.19.12",
