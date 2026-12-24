@@ -18,6 +18,7 @@ import {
 } from "../../utils/latest-block.ts";
 
 import { morphoBlueAddresses } from "../morpho/addresses.ts";
+import { enrichMorphoLogs } from "../morpho/market-params.ts";
 import { morphoLiquidationEventAbi } from "../liquidation-event-abi.ts";
 
 let lastIndexedBlock: bigint | null = null;
@@ -35,7 +36,7 @@ async function getLiquidateEventMainnet(fromBlock: bigint, toBlock: bigint) {
     fromBlock,
     toBlock,
   });
-  return mainnetLogs;
+  return enrichMorphoLogs(mainnetLogs, publicClient, morphoBlueAddresses[1], 1);
 }
 
 async function getLiquidateEventArbitrum(fromBlock: bigint, toBlock: bigint) {
@@ -45,7 +46,12 @@ async function getLiquidateEventArbitrum(fromBlock: bigint, toBlock: bigint) {
     fromBlock,
     toBlock,
   });
-  return arbitrumLogs;
+  return enrichMorphoLogs(
+    arbitrumLogs,
+    publicClientArbitrum,
+    morphoBlueAddresses[42161],
+    42161,
+  );
 }
 
 async function getLiquidateEventOptimism(fromBlock: bigint, toBlock: bigint) {
@@ -55,7 +61,12 @@ async function getLiquidateEventOptimism(fromBlock: bigint, toBlock: bigint) {
     fromBlock,
     toBlock,
   });
-  return optimismLogs;
+  return enrichMorphoLogs(
+    optimismLogs,
+    publicClientOptimism,
+    morphoBlueAddresses[10],
+    10,
+  );
 }
 
 async function getLiquidateEventAvalanche(fromBlock: bigint, toBlock: bigint) {
@@ -65,7 +76,12 @@ async function getLiquidateEventAvalanche(fromBlock: bigint, toBlock: bigint) {
     fromBlock,
     toBlock,
   });
-  return avalancheLogs;
+  return enrichMorphoLogs(
+    avalancheLogs,
+    publicClientAvalanche,
+    morphoBlueAddresses[43114],
+    43114,
+  );
 }
 
 async function getLiquidateEventBase(fromBlock: bigint, toBlock: bigint) {
@@ -75,7 +91,12 @@ async function getLiquidateEventBase(fromBlock: bigint, toBlock: bigint) {
     fromBlock,
     toBlock,
   });
-  return baseLogs;
+  return enrichMorphoLogs(
+    baseLogs,
+    publicClientBase,
+    morphoBlueAddresses[8453],
+    8453,
+  );
 }
 
 async function getLiquidateEventLinea(fromBlock: bigint, toBlock: bigint) {
@@ -85,7 +106,12 @@ async function getLiquidateEventLinea(fromBlock: bigint, toBlock: bigint) {
     fromBlock,
     toBlock,
   });
-  return lineaLogs;
+  return enrichMorphoLogs(
+    lineaLogs,
+    publicClientLinea,
+    morphoBlueAddresses[59144],
+    59144,
+  );
 }
 
 async function getLiquidateEventPolygon(fromBlock: bigint, toBlock: bigint) {
@@ -95,7 +121,12 @@ async function getLiquidateEventPolygon(fromBlock: bigint, toBlock: bigint) {
     fromBlock,
     toBlock,
   });
-  return polygonLogs;
+  return enrichMorphoLogs(
+    polygonLogs,
+    publicClientPolygon,
+    morphoBlueAddresses[137],
+    137,
+  );
 }
 
 export async function scanMorphoOnce() {

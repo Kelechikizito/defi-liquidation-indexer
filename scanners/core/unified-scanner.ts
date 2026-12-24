@@ -4,7 +4,7 @@ import { scanCompoundOnce } from "./protocol-scanners/compound-scanner.ts";
 import { scanMorphoOnce } from "./protocol-scanners/morpho-scanner.ts";
 import { scanSparkOnce } from "./protocol-scanners/spark-scanner.ts";
 import { sendLiquidationAlert } from "../utils/telegram.ts";
-import { resolveTokenSymbol } from "../utils/token-lookup/index.ts";
+import { resolveTokenMetadata } from "../utils/token-lookup/index.ts";
 import sql from "../backend/database/db.js";
 
 export interface AggregatedLogs {
@@ -246,35 +246,58 @@ async function persistLogs(allLogs: AllProtocolLogs) {
         }
 
         try {
-          // Convert args to serializable format (BigInt -> string)
-          const argsRaw: Record<string, any> = {};
-          const argsDecimal: Record<string, string> = {};
-
-          if (log.args) {
-            for (const [key, value] of Object.entries(log.args)) {
-              if (typeof value === "bigint") {
-                // Store raw value as string
-                argsRaw[key] = value.toString();
-                // Store formatted decimal
-                argsDecimal[key] = formatUnits(value, 18); // Adjust decimals as needed per protocol
-              } else {
-                argsRaw[key] = String(value);
-                argsDecimal[key] = String(value);
-              }
-            }
-          }
-
-          // resolve token symbols based on protocol
+          // Resolve token symbols and decimals based on protocol
           const collateralAddress =
             log.args?.collateralAsset || log.args?.asset || "";
           const debtAddress = log.args?.debtAsset || "";
 
-          const collateralSymbol = resolveTokenSymbol(collateralAddress, key);
-          const debtSymbol = resolveTokenSymbol(debtAddress, key);
+          const [collateralMeta, debtMeta] = await Promise.all([
+            resolveTokenMetadata(collateralAddress, key),
+            resolveTokenMetadata(debtAddress, key),
+          ]);
+          const collateralSymbol = collateralMeta.symbol;
+          const debtSymbol = debtMeta.symbol;
 
-          // add symbols to argsRaw so they're stored in the database
+          // Convert args to serializable format (BigInt -> string) using per-asset decimals
+          const argsRaw: Record<string, any> = {};
+          const argsDecimal: Record<string, string> = {};
+
+          const debtAmountFields = new Set([
+            "debtToCover",
+            "repaidAssets",
+            "badDebtAssets",
+          ]);
+          const collateralAmountFields = new Set([
+            "liquidatedCollateralAmount",
+            "seizedAssets",
+            "collateralAbsorbed",
+          ]);
+
+          if (log.args) {
+            for (const [argKey, value] of Object.entries(log.args)) {
+              if (typeof value === "bigint") {
+                argsRaw[argKey] = value.toString();
+                let decimals = 18;
+                if (debtAmountFields.has(argKey)) {
+                  decimals = debtMeta.decimals;
+                } else if (collateralAmountFields.has(argKey)) {
+                  decimals = collateralMeta.decimals;
+                } else if (argKey === "usdValue") {
+                  decimals = 8; // Compound V3 usdValue is scaled by 1e8
+                }
+                argsDecimal[argKey] = formatUnits(value, decimals);
+              } else {
+                argsRaw[argKey] = String(value);
+                argsDecimal[argKey] = String(value);
+              }
+            }
+          }
+
+          // Store resolved token metadata alongside raw event args
           argsRaw["collateralSymbol"] = collateralSymbol;
           argsRaw["debtSymbol"] = debtSymbol;
+          argsRaw["collateralDecimals"] = collateralMeta.decimals;
+          argsRaw["debtDecimals"] = debtMeta.decimals;
 
           await insertLiquidatedLogs({
             protocol: name,
@@ -292,6 +315,12 @@ async function persistLogs(allLogs: AllProtocolLogs) {
             name,
             collateralSymbol,
             debtSymbol,
+            {
+              collateralAddress,
+              debtAddress,
+              collateralDecimals: collateralMeta.decimals,
+              debtDecimals: debtMeta.decimals,
+            },
           );
         } catch (error) {
           console.error(`Failed to insert ${name} log from ${key}:`, error);

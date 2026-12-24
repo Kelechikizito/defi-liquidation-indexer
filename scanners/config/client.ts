@@ -71,3 +71,21 @@ export const publicClientPolygon = createPublicClient({
   chain: polygon,
   transport: http(`${POLYGON_MAINNET_API_KEY}`),
 });
+
+export const publicClientsByNetwork = {
+  mainnet: publicClient,
+  arbitrum: publicClientArbitrum,
+  optimism: publicClientOptimism,
+  base: publicClientBase,
+  zksync: publicClientZksync,
+  avalanche: publicClientAvalanche,
+  linea: publicClientLinea,
+  monad: publicClientMonad,
+  polygon: publicClientPolygon,
+} as const;
+
+export function getPublicClient(network: string) {
+  return publicClientsByNetwork[
+    network.toLowerCase() as keyof typeof publicClientsByNetwork
+  ];
+}
