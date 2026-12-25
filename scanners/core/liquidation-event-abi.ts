@@ -65,6 +65,23 @@ export const morphoLiquidationEventAbi = [
   },
 ] as const;
 
+// Morpho Blue view function to resolve market parameters (loanToken, collateralToken) from market id
+export const morphoIdToMarketParamsAbi = [
+  {
+    type: "function",
+    name: "idToMarketParams",
+    stateMutability: "view",
+    inputs: [{ name: "id", type: "bytes32" }],
+    outputs: [
+      { name: "loanToken", type: "address" },
+      { name: "collateralToken", type: "address" },
+      { name: "oracle", type: "address" },
+      { name: "irm", type: "address" },
+      { name: "lltv", type: "uint256" },
+    ],
+  },
+] as const;
+
 export const CHAIN_IDS = {
   mainnet: 1,
   arbitrum: 42161,

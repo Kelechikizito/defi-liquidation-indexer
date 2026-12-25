@@ -1,23 +1,16 @@
 import TelegramBot from "node-telegram-bot-api";
 import * as dotenv from "dotenv";
 import sql from "../backend/database/db.js";
+import {
+  formatLiquidationAlertMessage,
+  type LiquidationAlertOptions,
+} from "./telegram-format.ts";
 
 dotenv.config();
 
 const bot = new TelegramBot(process.env.TELEGRAM_BOT_TOKEN!, {
   polling: true, // enabled to receive messages
 });
-
-const EXPLORERS: Record<string, string> = {
-  mainnet: "https://etherscan.io/tx",
-  arbitrum: "https://arbiscan.io/tx",
-  optimism: "https://optimistic.etherscan.io/tx",
-  base: "https://basescan.org/tx",
-  polygon: "https://polygonscan.com/tx",
-  avalanche: "https://snowtrace.io/tx",
-  linea: "https://lineascan.build/tx",
-  zksync: "https://explorer.zksync.io/tx",
-};
 
 // load all subscribers from postgres
 async function getSubscribers(): Promise<string[]> {
@@ -79,24 +72,16 @@ export async function sendLiquidationAlert(
   protocol: string,
   collateralSymbol: string = "Unknown",
   debtSymbol: string = "Unknown",
+  options?: LiquidationAlertOptions,
 ) {
-  const debtToCover = Number(log.args.debtToCover) / 1e18;
-  const explorerBase = EXPLORERS[chain] ?? "https://etherscan.io/tx";
-  const txUrl = `${explorerBase}/${log.transactionHash}`;
-
-  const message = `
-🚨 *Liquidation Alert*
-
-*Protocol:* ${protocol}
-*Chain:* ${chain}
-*Collateral:* ${collateralSymbol} \`${log.args.collateralAsset?.slice(0, 8)}...\`
-*Debt Asset:* ${debtSymbol} \`${log.args.debtAsset?.slice(0, 8)}...\`
-*Borrower:* \`${log.args.user || log.args.borrower}\`
-*Debt Covered:* $${debtToCover.toLocaleString()}
-*Liquidator:* \`${log.args.liquidator || log.args.caller}\`
-*Block:* ${log.blockNumber}
-*Tx:* [View on Explorer](${txUrl})
-  `.trim();
+  const message = formatLiquidationAlertMessage(
+    log,
+    chain,
+    protocol,
+    collateralSymbol,
+    debtSymbol,
+    options,
+  );
 
   const subscribers = await getSubscribers();
 
