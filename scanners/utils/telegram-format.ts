@@ -1,4 +1,5 @@
 import { formatUnits } from "viem";
+import { parseUnixTimestampSeconds } from "./block-timestamp.ts";
 
 export const EXPLORERS: Record<string, string> = {
   mainnet: "https://etherscan.io/tx",
@@ -15,7 +16,8 @@ export interface LiquidationAlertOptions {
   collateralAddress?: string;
   debtAddress?: string;
   collateralDecimals?: number;
-  debtDecimals?: number;
+  collateralPriceUsd?: number | null;
+  blockTimestamp?: number | bigint | string | null;
 }
 
 function escapeTelegramMarkdown(value: string): string {
@@ -30,31 +32,82 @@ function formatAssetDisplay(symbol: string, address: string): string {
   return safeSymbol;
 }
 
-function formatTokenAmount(
-  rawValue: unknown,
-  decimals: number,
-): string | null {
-  if (rawValue === undefined || rawValue === null) return null;
-
-  let bigintValue: bigint;
+function parseBigIntValue(rawValue: unknown): bigint | null {
+  if (
+    rawValue === undefined ||
+    rawValue === null ||
+    (typeof rawValue === "string" && !rawValue.trim())
+  ) {
+    return null;
+  }
   try {
-    bigintValue =
-      typeof rawValue === "bigint" ? rawValue : BigInt(String(rawValue));
+    return typeof rawValue === "bigint" ? rawValue : BigInt(String(rawValue));
   } catch {
     return null;
   }
-
-  const formatted = formatUnits(bigintValue, decimals);
-  const num = Number(formatted);
-  if (!Number.isFinite(num)) return formatted;
-  if (num > 0 && num < 0.000001) {
-    return formatted.replace(/0+$/, "").replace(/\.$/, "");
-  }
-  return num.toLocaleString("en-US", { maximumFractionDigits: 6 });
 }
 
-function hasUsableSymbol(symbol: string): boolean {
-  return Boolean(symbol && symbol !== "N/A" && symbol !== "Unknown");
+function formatUsdAmount(usdValue: number): string | null {
+  if (!Number.isFinite(usdValue) || usdValue < 0) return null;
+  if (usdValue === 0) return "$0.00";
+  if (usdValue < 0.000001) return "<$0.000001";
+  if (usdValue < 0.01) {
+    return `$${usdValue.toLocaleString("en-US", { maximumFractionDigits: 6 })}`;
+  }
+  return `$${usdValue.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function resolveLiquidatedValueUsd(
+  args: Record<string, any>,
+  collateralDecimals: number,
+  options?: LiquidationAlertOptions,
+): number | null {
+  // Compound V3 AbsorbCollateral emits usdValue directly scaled by 1e8
+  const rawUsdValue = parseBigIntValue(args.usdValue);
+  if (rawUsdValue !== null) {
+    const parsedUsd = Number(formatUnits(rawUsdValue, 8));
+    if (Number.isFinite(parsedUsd) && parsedUsd >= 0) {
+      return parsedUsd;
+    }
+  }
+
+  const collateralPriceUsd = options?.collateralPriceUsd;
+  if (
+    collateralPriceUsd !== undefined &&
+    collateralPriceUsd !== null &&
+    Number.isFinite(collateralPriceUsd) &&
+    collateralPriceUsd >= 0
+  ) {
+    const rawCollateral = parseBigIntValue(
+      args.liquidatedCollateralAmount ??
+        args.seizedAssets ??
+        args.collateralAbsorbed,
+    );
+    if (rawCollateral !== null) {
+      const collateralAmount = Number(
+        formatUnits(rawCollateral, collateralDecimals),
+      );
+      const usd = collateralAmount * collateralPriceUsd;
+      if (Number.isFinite(usd) && usd >= 0) {
+        return usd;
+      }
+    }
+  }
+
+  return null;
+}
+
+export function formatUtcTimestamp(rawTimestamp: unknown): string {
+  const seconds = parseUnixTimestampSeconds(rawTimestamp);
+  if (seconds === null) return "N/A";
+
+  const date = new Date(seconds * 1000);
+  if (Number.isNaN(date.getTime())) return "N/A";
+
+  return date.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
 }
 
 export function formatLiquidationAlertMessage(
@@ -70,7 +123,6 @@ export function formatLiquidationAlertMessage(
     options?.collateralAddress ?? args.collateralAsset ?? args.asset ?? "";
   const debtAddress = options?.debtAddress ?? args.debtAsset ?? "";
   const collateralDecimals = options?.collateralDecimals ?? 18;
-  const debtDecimals = options?.debtDecimals ?? 18;
 
   const explorerBase = EXPLORERS[chain] ?? "https://etherscan.io/tx";
   const txUrl = `${explorerBase}/${log.transactionHash}`;
@@ -78,35 +130,19 @@ export function formatLiquidationAlertMessage(
   const borrower = args.user || args.borrower || "N/A";
   const liquidator = args.liquidator || args.caller || args.absorber || "N/A";
 
-  let debtCoveredDisplay = "N/A";
-  if (args.debtToCover !== undefined || args.repaidAssets !== undefined) {
-    const rawDebt = args.debtToCover ?? args.repaidAssets;
-    const formattedDebt = formatTokenAmount(rawDebt, debtDecimals);
-    if (formattedDebt !== null) {
-      debtCoveredDisplay = hasUsableSymbol(debtSymbol)
-        ? `${formattedDebt} ${escapeTelegramMarkdown(debtSymbol)}`
-        : formattedDebt;
-    }
-  } else if (args.usdValue !== undefined) {
-    // Compound V3 AbsorbCollateral emits usdValue with 8 decimals
-    const formattedUsd = formatTokenAmount(args.usdValue, 8);
-    if (formattedUsd !== null) {
-      debtCoveredDisplay = `$${formattedUsd}`;
-    }
-  }
-
-  const rawCollateral =
-    args.liquidatedCollateralAmount ??
-    args.seizedAssets ??
-    args.collateralAbsorbed;
-  const formattedCollateral = formatTokenAmount(
-    rawCollateral,
+  const liquidatedValueUsd = resolveLiquidatedValueUsd(
+    args,
     collateralDecimals,
+    options,
   );
-  const collateralSeizedLine =
-    formattedCollateral !== null
-      ? `\n*Collateral Seized:* ${formattedCollateral}${hasUsableSymbol(collateralSymbol) ? ` ${escapeTelegramMarkdown(collateralSymbol)}` : ""}`
-      : "";
+  const liquidatedValueDisplay =
+    liquidatedValueUsd !== null
+      ? (formatUsdAmount(liquidatedValueUsd) ?? "N/A")
+      : "N/A";
+
+  const timestampDisplay = formatUtcTimestamp(
+    options?.blockTimestamp ?? log?.blockTimestamp,
+  );
 
   return `
 🚨 *Liquidation Alert*
@@ -116,9 +152,9 @@ export function formatLiquidationAlertMessage(
 *Collateral:* ${formatAssetDisplay(collateralSymbol, collateralAddress)}
 *Debt Asset:* ${formatAssetDisplay(debtSymbol, debtAddress)}
 *Borrower:* \`${borrower}\`
-*Debt Covered:* ${debtCoveredDisplay}${collateralSeizedLine}
+*Liquidated Value:* ${liquidatedValueDisplay}
 *Liquidator:* \`${liquidator}\`
-*Block:* ${log.blockNumber}
+*Timestamp:* ${timestampDisplay}
 *Tx:* [View on Explorer](${txUrl})
   `.trim();
 }

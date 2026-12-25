@@ -5,6 +5,8 @@ import { scanMorphoOnce } from "./protocol-scanners/morpho-scanner.ts";
 import { scanSparkOnce } from "./protocol-scanners/spark-scanner.ts";
 import { sendLiquidationAlert } from "../utils/telegram.ts";
 import { resolveTokenMetadata } from "../utils/token-lookup/index.ts";
+import { resolveTokenUsdPrice } from "../utils/token-price.ts";
+import { resolveBlockTimestamp } from "../utils/block-timestamp.ts";
 import sql from "../backend/database/db.js";
 
 export interface AggregatedLogs {
@@ -251,10 +253,15 @@ async function persistLogs(allLogs: AllProtocolLogs) {
             log.args?.collateralAsset || log.args?.asset || "";
           const debtAddress = log.args?.debtAsset || "";
 
-          const [collateralMeta, debtMeta] = await Promise.all([
-            resolveTokenMetadata(collateralAddress, key),
-            resolveTokenMetadata(debtAddress, key),
-          ]);
+          const [collateralMeta, debtMeta, blockTimestamp, collateralPriceUsd] =
+            await Promise.all([
+              resolveTokenMetadata(collateralAddress, key),
+              resolveTokenMetadata(debtAddress, key),
+              resolveBlockTimestamp(log, key),
+              log.args?.usdValue === undefined
+                ? resolveTokenUsdPrice(collateralAddress, key)
+                : Promise.resolve(null),
+            ]);
           const collateralSymbol = collateralMeta.symbol;
           const debtSymbol = debtMeta.symbol;
 
@@ -299,13 +306,21 @@ async function persistLogs(allLogs: AllProtocolLogs) {
           argsRaw["collateralDecimals"] = collateralMeta.decimals;
           argsRaw["debtDecimals"] = debtMeta.decimals;
 
+          let effectiveBlockTimestamp = blockTimestamp;
+          if (effectiveBlockTimestamp === null) {
+            effectiveBlockTimestamp = Math.floor(Date.now() / 1000);
+            console.warn(
+              `[Timestamp] Falling back to current UTC time (${effectiveBlockTimestamp}) for ${name}/${key} block ${log.blockNumber}`,
+            );
+          }
+
           await insertLiquidatedLogs({
             protocol: name,
             network: key,
             blockNumber: Number(log.blockNumber),
             txHash: log.transactionHash,
             logIndex: log.logIndex,
-            blockTimestamp: Number(log.blockTimestamp),
+            blockTimestamp: effectiveBlockTimestamp,
             args: argsRaw,
             argsDecimal,
           });
@@ -319,7 +334,8 @@ async function persistLogs(allLogs: AllProtocolLogs) {
               collateralAddress,
               debtAddress,
               collateralDecimals: collateralMeta.decimals,
-              debtDecimals: debtMeta.decimals,
+              collateralPriceUsd,
+              blockTimestamp: effectiveBlockTimestamp,
             },
           );
         } catch (error) {
