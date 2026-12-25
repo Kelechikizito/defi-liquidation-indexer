@@ -306,13 +306,21 @@ async function persistLogs(allLogs: AllProtocolLogs) {
           argsRaw["collateralDecimals"] = collateralMeta.decimals;
           argsRaw["debtDecimals"] = debtMeta.decimals;
 
+          let effectiveBlockTimestamp = blockTimestamp;
+          if (effectiveBlockTimestamp === null) {
+            effectiveBlockTimestamp = Math.floor(Date.now() / 1000);
+            console.warn(
+              `[Timestamp] Falling back to current UTC time (${effectiveBlockTimestamp}) for ${name}/${key} block ${log.blockNumber}`,
+            );
+          }
+
           await insertLiquidatedLogs({
             protocol: name,
             network: key,
             blockNumber: Number(log.blockNumber),
             txHash: log.transactionHash,
             logIndex: log.logIndex,
-            blockTimestamp: blockTimestamp ?? 0,
+            blockTimestamp: effectiveBlockTimestamp,
             args: argsRaw,
             argsDecimal,
           });
@@ -326,9 +334,8 @@ async function persistLogs(allLogs: AllProtocolLogs) {
               collateralAddress,
               debtAddress,
               collateralDecimals: collateralMeta.decimals,
-              debtDecimals: debtMeta.decimals,
               collateralPriceUsd,
-              blockTimestamp,
+              blockTimestamp: effectiveBlockTimestamp,
             },
           );
         } catch (error) {

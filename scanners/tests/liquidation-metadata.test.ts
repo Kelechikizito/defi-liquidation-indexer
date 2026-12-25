@@ -48,7 +48,6 @@ test("formatLiquidationAlertMessage renders Morpho Arbitrum WETH/USDC liquidatio
       collateralAddress: WETH_ARB,
       debtAddress: USDC_ARB,
       collateralDecimals: 18,
-      debtDecimals: 6,
       collateralPriceUsd: 2500,
     },
   );
@@ -92,7 +91,6 @@ test("formatLiquidationAlertMessage handles Aave V3 and Compound V3 events", () 
     "USDC",
     {
       collateralDecimals: 8,
-      debtDecimals: 6,
       collateralPriceUsd: 95000,
       blockTimestamp: 1700000000, // 2023-11-14 22:13:20 UTC
     },
@@ -120,7 +118,7 @@ test("formatLiquidationAlertMessage handles Aave V3 and Compound V3 events", () 
     "compound",
     "WETH",
     "N/A",
-    { collateralDecimals: 18, debtDecimals: 18 },
+    { collateralDecimals: 18 },
   );
 
   assert.match(compoundMsg, /\*Collateral:\* WETH `0x82af49\.\.\.`/);
@@ -138,7 +136,7 @@ test("formatLiquidationAlertMessage handles Aave V3 and Compound V3 events", () 
   assert.ok(!compoundMsg.includes("NaN"));
 });
 
-test("formatLiquidationAlertMessage escapes Markdown and handles dust/missing price and timestamp", () => {
+test("formatLiquidationAlertMessage escapes Markdown and handles zero, sub-cent, blank, and missing values", () => {
   const dustMsg = formatLiquidationAlertMessage(
     {
       transactionHash: "0xccc",
@@ -156,7 +154,7 @@ test("formatLiquidationAlertMessage escapes Markdown and handles dust/missing pr
     "morpho",
     "PT_sUSDe*`2026",
     "[Claim](https://evil.com)",
-    { collateralDecimals: 18, debtDecimals: 6, collateralPriceUsd: 2500 },
+    { collateralDecimals: 18, collateralPriceUsd: 2500 },
   );
 
   assert.ok(dustMsg.includes("*Collateral:* PT\\_sUSDe\\*\\`2026 `0x82af49...`"));
@@ -165,6 +163,45 @@ test("formatLiquidationAlertMessage escapes Markdown and handles dust/missing pr
   );
   assert.ok(dustMsg.includes("*Liquidated Value:* <$0.000001"));
   assert.ok(dustMsg.includes("*Timestamp:* N/A"));
+
+  // Zero USD value ($0.00) and sub-cent USD value ($0.005)
+  const zeroMsg = formatLiquidationAlertMessage(
+    {
+      transactionHash: "0xzero",
+      args: { asset: WETH_ARB, usdValue: 0n },
+    },
+    "arbitrum",
+    "compound",
+    "WETH",
+    "N/A",
+  );
+  assert.ok(zeroMsg.includes("*Liquidated Value:* $0.00"));
+
+  const subCentMsg = formatLiquidationAlertMessage(
+    {
+      transactionHash: "0xsubcent",
+      args: { asset: WETH_ARB, usdValue: 500000n }, // $0.005 (8 dec)
+    },
+    "arbitrum",
+    "compound",
+    "WETH",
+    "N/A",
+  );
+  assert.ok(subCentMsg.includes("*Liquidated Value:* $0.005"));
+
+  // Blank string amounts must not coerce via BigInt("") to $0.00
+  const blankAmountMsg = formatLiquidationAlertMessage(
+    {
+      transactionHash: "0xblank",
+      args: { collateralAsset: WETH_ARB, usdValue: "", seizedAssets: "   " },
+    },
+    "arbitrum",
+    "morpho",
+    "WETH",
+    "USDC",
+    { collateralDecimals: 18, collateralPriceUsd: 2500 },
+  );
+  assert.ok(blankAmountMsg.includes("*Liquidated Value:* N/A"));
 
   const noPriceMsg = formatLiquidationAlertMessage(
     {
@@ -187,6 +224,7 @@ test("formatLiquidationAlertMessage escapes Markdown and handles dust/missing pr
 
   assert.ok(noPriceMsg.includes("*Liquidated Value:* N/A"));
   assert.equal(formatUtcTimestamp(undefined), "N/A");
+  assert.equal(formatUtcTimestamp("0x12xyz"), "N/A");
   assert.equal(formatUtcTimestamp("0x676b9e2e"), "2024-12-25 05:54:54 UTC");
 });
 
@@ -259,17 +297,20 @@ test("resolveTokenUsdPrice fetches from DefiLlama, caches with TTL, and retries 
   assert.equal(fetchCalls, 3);
 });
 
-test("resolveBlockTimestamp uses log.blockTimestamp first and caches RPC getBlock fallback", async () => {
+test("resolveBlockTimestamp uses log.blockTimestamp first, caches RPC fallback, and retries RPC errors", async () => {
   clearBlockTimestampCache();
   assert.equal(parseUnixTimestampSeconds(1700000000n), 1700000000);
   assert.equal(parseUnixTimestampSeconds(1700000000000), 1700000000);
   assert.equal(parseUnixTimestampSeconds("0x676b9e2e"), 1735106094);
+  assert.equal(parseUnixTimestampSeconds("0x12xyz"), null);
   assert.equal(parseUnixTimestampSeconds(undefined), null);
 
   let getBlockCalls = 0;
+  let shouldFail = false;
   const mockClient = {
     getBlock: async ({ blockNumber }: { blockNumber: bigint }) => {
       getBlockCalls++;
+      if (shouldFail) throw new Error("429 Too Many Requests");
       return { timestamp: 1700000000n + blockNumber } as any;
     },
   };
@@ -299,6 +340,25 @@ test("resolveBlockTimestamp uses log.blockTimestamp first and caches RPC getBloc
   );
   assert.equal(fromRpc2, 1700000500);
   assert.equal(getBlockCalls, 1);
+
+  // RPC failure returns null without caching, so subsequent retry succeeds
+  shouldFail = true;
+  const failedRpc = await resolveBlockTimestamp(
+    { blockNumber: 501n },
+    "arbitrum",
+    mockClient,
+  );
+  assert.equal(failedRpc, null);
+  assert.equal(getBlockCalls, 2);
+
+  shouldFail = false;
+  const retriedRpc = await resolveBlockTimestamp(
+    { blockNumber: 501n },
+    "arbitrum",
+    mockClient,
+  );
+  assert.equal(retriedRpc, 1700000501);
+  assert.equal(getBlockCalls, 3);
 });
 
 test("enrichMorphoLogs caches market tokens and propagates RPC failures", async () => {

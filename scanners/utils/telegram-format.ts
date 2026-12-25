@@ -16,9 +16,7 @@ export interface LiquidationAlertOptions {
   collateralAddress?: string;
   debtAddress?: string;
   collateralDecimals?: number;
-  debtDecimals?: number;
   collateralPriceUsd?: number | null;
-  liquidatedValueUsd?: number | null;
   blockTimestamp?: number | bigint | string | null;
 }
 
@@ -35,7 +33,13 @@ function formatAssetDisplay(symbol: string, address: string): string {
 }
 
 function parseBigIntValue(rawValue: unknown): bigint | null {
-  if (rawValue === undefined || rawValue === null) return null;
+  if (
+    rawValue === undefined ||
+    rawValue === null ||
+    (typeof rawValue === "string" && !rawValue.trim())
+  ) {
+    return null;
+  }
   try {
     return typeof rawValue === "bigint" ? rawValue : BigInt(String(rawValue));
   } catch {
@@ -61,15 +65,6 @@ function resolveLiquidatedValueUsd(
   collateralDecimals: number,
   options?: LiquidationAlertOptions,
 ): number | null {
-  if (
-    options?.liquidatedValueUsd !== undefined &&
-    options.liquidatedValueUsd !== null &&
-    Number.isFinite(options.liquidatedValueUsd) &&
-    options.liquidatedValueUsd >= 0
-  ) {
-    return options.liquidatedValueUsd;
-  }
-
   // Compound V3 AbsorbCollateral emits usdValue directly scaled by 1e8
   const rawUsdValue = parseBigIntValue(args.usdValue);
   if (rawUsdValue !== null) {

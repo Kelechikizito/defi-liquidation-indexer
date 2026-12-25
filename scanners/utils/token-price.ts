@@ -61,6 +61,9 @@ export async function resolveTokenUsdPrice(
     });
 
     if (!response.ok) {
+      console.warn(
+        `[Price] DefiLlama returned HTTP ${response.status} for ${coinKey}`,
+      );
       return null;
     }
 
@@ -78,7 +81,11 @@ export async function resolveTokenUsdPrice(
       expiresAt: now + ttlMs,
     });
     return rawPrice;
-  } catch {
+  } catch (error) {
+    console.warn(
+      `[Price] Failed to fetch USD price for ${coinKey}:`,
+      error instanceof Error ? error.message : String(error),
+    );
     return null;
   }
 }

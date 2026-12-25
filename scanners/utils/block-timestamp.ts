@@ -19,9 +19,7 @@ export function parseUnixTimestampSeconds(value: unknown): number | null {
   } else if (typeof value === "string") {
     const trimmed = value.trim();
     if (!trimmed) return null;
-    parsed = trimmed.startsWith("0x") || trimmed.startsWith("0X")
-      ? Number.parseInt(trimmed, 16)
-      : Number(trimmed);
+    parsed = Number(trimmed);
   } else {
     return null;
   }
@@ -74,7 +72,11 @@ export async function resolveBlockTimestamp(
     }
     blockTimestampCache.set(cacheKey, ts);
     return ts;
-  } catch {
+  } catch (error) {
+    console.warn(
+      `[Timestamp] Failed to fetch block ${blockNumber} on ${network}:`,
+      error instanceof Error ? error.message : String(error),
+    );
     return null;
   }
 }
