@@ -5,6 +5,8 @@ import { scanMorphoOnce } from "./protocol-scanners/morpho-scanner.ts";
 import { scanSparkOnce } from "./protocol-scanners/spark-scanner.ts";
 import { sendLiquidationAlert } from "../utils/telegram.ts";
 import { resolveTokenMetadata } from "../utils/token-lookup/index.ts";
+import { resolveTokenUsdPrice } from "../utils/token-price.ts";
+import { resolveBlockTimestamp } from "../utils/block-timestamp.ts";
 import sql from "../backend/database/db.js";
 
 export interface AggregatedLogs {
@@ -251,10 +253,15 @@ async function persistLogs(allLogs: AllProtocolLogs) {
             log.args?.collateralAsset || log.args?.asset || "";
           const debtAddress = log.args?.debtAsset || "";
 
-          const [collateralMeta, debtMeta] = await Promise.all([
-            resolveTokenMetadata(collateralAddress, key),
-            resolveTokenMetadata(debtAddress, key),
-          ]);
+          const [collateralMeta, debtMeta, blockTimestamp, collateralPriceUsd] =
+            await Promise.all([
+              resolveTokenMetadata(collateralAddress, key),
+              resolveTokenMetadata(debtAddress, key),
+              resolveBlockTimestamp(log, key),
+              log.args?.usdValue === undefined
+                ? resolveTokenUsdPrice(collateralAddress, key)
+                : Promise.resolve(null),
+            ]);
           const collateralSymbol = collateralMeta.symbol;
           const debtSymbol = debtMeta.symbol;
 
@@ -305,7 +312,7 @@ async function persistLogs(allLogs: AllProtocolLogs) {
             blockNumber: Number(log.blockNumber),
             txHash: log.transactionHash,
             logIndex: log.logIndex,
-            blockTimestamp: Number(log.blockTimestamp),
+            blockTimestamp: blockTimestamp ?? 0,
             args: argsRaw,
             argsDecimal,
           });
@@ -320,6 +327,8 @@ async function persistLogs(allLogs: AllProtocolLogs) {
               debtAddress,
               collateralDecimals: collateralMeta.decimals,
               debtDecimals: debtMeta.decimals,
+              collateralPriceUsd,
+              blockTimestamp,
             },
           );
         } catch (error) {

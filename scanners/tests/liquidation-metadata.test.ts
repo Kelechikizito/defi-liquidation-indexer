@@ -3,7 +3,19 @@ import assert from "node:assert/strict";
 import { stringToHex, type Address, type Hex } from "viem";
 import { enrichMorphoLogs } from "../core/morpho/market-params.ts";
 import { resolveTokenMetadata } from "../utils/token-lookup/index.ts";
-import { formatLiquidationAlertMessage } from "../utils/telegram-format.ts";
+import {
+  formatLiquidationAlertMessage,
+  formatUtcTimestamp,
+} from "../utils/telegram-format.ts";
+import {
+  clearTokenPriceCache,
+  resolveTokenUsdPrice,
+} from "../utils/token-price.ts";
+import {
+  clearBlockTimestampCache,
+  parseUnixTimestampSeconds,
+  resolveBlockTimestamp,
+} from "../utils/block-timestamp.ts";
 
 const MORPHO_ARB: Address = "0x6c247b1f6182318877311737bac0844baa518f5e";
 const WETH_ARB: Address = "0x82af49447d8a07e3bd95bd0d56f35241523fbab1";
@@ -11,18 +23,19 @@ const USDC_ARB: Address = "0xaf88d065e77c8cc2239327c5edb3a432268e5831";
 const WBTC_ARB: Address = "0x2f2a2543b76a4166549f7aab2e75bef0aefc5b0f";
 const ZERO_ADDR: Address = "0x0000000000000000000000000000000000000000";
 
-test("formatLiquidationAlertMessage renders Morpho Arbitrum WETH/USDC liquidation with accurate decimals", () => {
+test("formatLiquidationAlertMessage renders Morpho Arbitrum WETH/USDC liquidation with USD value and UTC timestamp", () => {
   const msg = formatLiquidationAlertMessage(
     {
       transactionHash:
         "0x64dd4ff2dba1f67477901706951c41ac1a2015fea52ac6bdd752cb87f5654ae7",
       blockNumber: 536012326n,
+      blockTimestamp: 1766644110n, // 2025-12-25 06:28:30 UTC
       args: {
         id: "0x1db5c49423a4cd58bac98cecc2e91c510ce00d99d9452042b37d44ee338dfe8f",
         caller: "0x4BCaD9cD8153f25C622f91c73aC6A02f6C2D629c",
         borrower: "0x362c81207AAAD3789C0804A355875b085F4b3675",
         repaidAssets: 5093982n,
-        seizedAssets: 3598585669971886n,
+        seizedAssets: 3598585669971886n, // ~0.00359858567 WETH * $2,500 = $9.00
         collateralAsset: WETH_ARB,
         debtAsset: USDC_ARB,
       },
@@ -36,13 +49,14 @@ test("formatLiquidationAlertMessage renders Morpho Arbitrum WETH/USDC liquidatio
       debtAddress: USDC_ARB,
       collateralDecimals: 18,
       debtDecimals: 6,
+      collateralPriceUsd: 2500,
     },
   );
 
   assert.match(msg, /\*Collateral:\* WETH `0x82af49\.\.\.`/);
   assert.match(msg, /\*Debt Asset:\* USDC `0xaf88d0\.\.\.`/);
-  assert.match(msg, /\*Debt Covered:\* 5\.093982 USDC/);
-  assert.match(msg, /\*Collateral Seized:\* 0\.003599 WETH/);
+  assert.match(msg, /\*Liquidated Value:\* \$9\.00/);
+  assert.match(msg, /\*Timestamp:\* 2025-12-25 06:28:30 UTC/);
   assert.match(
     msg,
     /\*Borrower:\* `0x362c81207AAAD3789C0804A355875b085F4b3675`/,
@@ -51,6 +65,9 @@ test("formatLiquidationAlertMessage renders Morpho Arbitrum WETH/USDC liquidatio
     msg,
     /\*Liquidator:\* `0x4BCaD9cD8153f25C622f91c73aC6A02f6C2D629c`/,
   );
+  assert.ok(!msg.includes("*Debt Covered:*"));
+  assert.ok(!msg.includes("*Collateral Seized:*"));
+  assert.ok(!msg.includes("*Block:*"));
   assert.ok(!msg.includes("undefined"));
   assert.ok(!msg.includes("NaN"));
 });
@@ -65,24 +82,32 @@ test("formatLiquidationAlertMessage handles Aave V3 and Compound V3 events", () 
         debtAsset: USDC_ARB,
         user: "0x1111111111111111111111111111111111111111",
         liquidator: "0x2222222222222222222222222222222222222222",
-        debtToCover: 1250500000n, // 1,250.5 USDC (6 dec)
-        liquidatedCollateralAmount: 2000000n, // 0.02 WBTC (8 dec)
+        debtToCover: 1250500000n,
+        liquidatedCollateralAmount: 2000000n, // 0.02 WBTC (8 dec) * $95,000 = $1,900.00
       },
     },
     "arbitrum",
     "aave",
     "WBTC",
     "USDC",
-    { collateralDecimals: 8, debtDecimals: 6 },
+    {
+      collateralDecimals: 8,
+      debtDecimals: 6,
+      collateralPriceUsd: 95000,
+      blockTimestamp: 1700000000, // 2023-11-14 22:13:20 UTC
+    },
   );
 
-  assert.match(aaveMsg, /\*Debt Covered:\* 1,250\.5 USDC/);
-  assert.match(aaveMsg, /\*Collateral Seized:\* 0\.02 WBTC/);
+  assert.match(aaveMsg, /\*Liquidated Value:\* \$1,900\.00/);
+  assert.match(aaveMsg, /\*Timestamp:\* 2023-11-14 22:13:20 UTC/);
+  assert.ok(!aaveMsg.includes("*Debt Covered:*"));
+  assert.ok(!aaveMsg.includes("*Block:*"));
 
   const compoundMsg = formatLiquidationAlertMessage(
     {
       transactionHash: "0xbbb",
       blockNumber: 200n,
+      blockTimestamp: 1700000060n,
       args: {
         asset: WETH_ARB,
         borrower: "0x3333333333333333333333333333333333333333",
@@ -100,18 +125,21 @@ test("formatLiquidationAlertMessage handles Aave V3 and Compound V3 events", () 
 
   assert.match(compoundMsg, /\*Collateral:\* WETH `0x82af49\.\.\.`/);
   assert.match(compoundMsg, /\*Debt Asset:\* N\/A/);
-  assert.match(compoundMsg, /\*Debt Covered:\* \$1,500\.25/);
-  assert.match(compoundMsg, /\*Collateral Seized:\* 0\.5 WETH/);
+  assert.match(compoundMsg, /\*Liquidated Value:\* \$1,500\.25/);
+  assert.match(compoundMsg, /\*Timestamp:\* 2023-11-14 22:14:20 UTC/);
   assert.match(
     compoundMsg,
     /\*Liquidator:\* `0x4444444444444444444444444444444444444444`/,
   );
+  assert.ok(!compoundMsg.includes("*Debt Covered:*"));
+  assert.ok(!compoundMsg.includes("*Collateral Seized:*"));
+  assert.ok(!compoundMsg.includes("*Block:*"));
   assert.ok(!compoundMsg.includes("undefined"));
   assert.ok(!compoundMsg.includes("NaN"));
 });
 
-test("formatLiquidationAlertMessage escapes Telegram Markdown characters in on-chain symbols", () => {
-  const msg = formatLiquidationAlertMessage(
+test("formatLiquidationAlertMessage escapes Markdown and handles dust/missing price and timestamp", () => {
+  const dustMsg = formatLiquidationAlertMessage(
     {
       transactionHash: "0xccc",
       blockNumber: 300n,
@@ -121,24 +149,156 @@ test("formatLiquidationAlertMessage escapes Telegram Markdown characters in on-c
         borrower: "0x1111111111111111111111111111111111111111",
         caller: "0x2222222222222222222222222222222222222222",
         repaidAssets: 1000000n,
-        seizedAssets: 100n, // tiny non-zero dust (< 0.000001)
+        seizedAssets: 100n, // tiny non-zero dust
       },
     },
     "arbitrum",
     "morpho",
     "PT_sUSDe*`2026",
     "[Claim](https://evil.com)",
-    { collateralDecimals: 18, debtDecimals: 6 },
+    { collateralDecimals: 18, debtDecimals: 6, collateralPriceUsd: 2500 },
   );
 
-  assert.ok(msg.includes("*Collateral:* PT\\_sUSDe\\*\\`2026 `0x82af49...`"));
-  assert.ok(msg.includes("*Debt Asset:* \\[Claim](https://evil.com) `0xaf88d0...`"));
-  assert.ok(msg.includes("*Debt Covered:* 1 \\[Claim](https://evil.com)"));
+  assert.ok(dustMsg.includes("*Collateral:* PT\\_sUSDe\\*\\`2026 `0x82af49...`"));
   assert.ok(
-    msg.includes(
-      "*Collateral Seized:* 0.0000000000000001 PT\\_sUSDe\\*\\`2026",
-    ),
+    dustMsg.includes("*Debt Asset:* \\[Claim](https://evil.com) `0xaf88d0...`"),
   );
+  assert.ok(dustMsg.includes("*Liquidated Value:* <$0.000001"));
+  assert.ok(dustMsg.includes("*Timestamp:* N/A"));
+
+  const noPriceMsg = formatLiquidationAlertMessage(
+    {
+      transactionHash: "0xddd",
+      blockNumber: 301n,
+      args: {
+        collateralAsset: WETH_ARB,
+        debtAsset: USDC_ARB,
+        borrower: "0x1111111111111111111111111111111111111111",
+        caller: "0x2222222222222222222222222222222222222222",
+        seizedAssets: 1000000000000000000n,
+      },
+    },
+    "arbitrum",
+    "morpho",
+    "WETH",
+    "USDC",
+    { collateralDecimals: 18, collateralPriceUsd: null },
+  );
+
+  assert.ok(noPriceMsg.includes("*Liquidated Value:* N/A"));
+  assert.equal(formatUtcTimestamp(undefined), "N/A");
+  assert.equal(formatUtcTimestamp("0x676b9e2e"), "2024-12-25 05:54:54 UTC");
+});
+
+test("resolveTokenUsdPrice fetches from DefiLlama, caches with TTL, and retries failures", async () => {
+  clearTokenPriceCache();
+  let fetchCalls = 0;
+  let shouldFail = true;
+
+  const mockFetch = (async (input: string | URL | Request) => {
+    fetchCalls++;
+    const url = String(input);
+    assert.ok(
+      url.includes(encodeURIComponent(`arbitrum:${WETH_ARB.toLowerCase()}`)),
+    );
+    if (shouldFail) {
+      return new Response("rate limited", { status: 429 });
+    }
+    return new Response(
+      JSON.stringify({
+        coins: {
+          [`arbitrum:${WETH_ARB.toLowerCase()}`]: { price: 2450.75 },
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  // First call fails -> returns null and must NOT be cached
+  const failed = await resolveTokenUsdPrice(WETH_ARB, "arbitrum", {
+    fetchFn: mockFetch,
+    nowMs: 1_000,
+    ttlMs: 60_000,
+  });
+  assert.equal(failed, null);
+  assert.equal(fetchCalls, 1);
+
+  // Second call succeeds -> cached
+  shouldFail = false;
+  const price1 = await resolveTokenUsdPrice(WETH_ARB, "arbitrum", {
+    fetchFn: mockFetch,
+    nowMs: 2_000,
+    ttlMs: 60_000,
+  });
+  assert.equal(price1, 2450.75);
+  assert.equal(fetchCalls, 2);
+
+  // Third call within TTL hits cache
+  const price2 = await resolveTokenUsdPrice(WETH_ARB, "arbitrum", {
+    fetchFn: mockFetch,
+    nowMs: 30_000,
+    ttlMs: 60_000,
+  });
+  assert.equal(price2, 2450.75);
+  assert.equal(fetchCalls, 2);
+
+  // Fourth call after TTL expires re-fetches
+  const price3 = await resolveTokenUsdPrice(WETH_ARB, "arbitrum", {
+    fetchFn: mockFetch,
+    nowMs: 65_000,
+    ttlMs: 60_000,
+  });
+  assert.equal(price3, 2450.75);
+  assert.equal(fetchCalls, 3);
+
+  // Zero/empty addresses return null without fetching
+  assert.equal(
+    await resolveTokenUsdPrice(ZERO_ADDR, "arbitrum", { fetchFn: mockFetch }),
+    null,
+  );
+  assert.equal(fetchCalls, 3);
+});
+
+test("resolveBlockTimestamp uses log.blockTimestamp first and caches RPC getBlock fallback", async () => {
+  clearBlockTimestampCache();
+  assert.equal(parseUnixTimestampSeconds(1700000000n), 1700000000);
+  assert.equal(parseUnixTimestampSeconds(1700000000000), 1700000000);
+  assert.equal(parseUnixTimestampSeconds("0x676b9e2e"), 1735106094);
+  assert.equal(parseUnixTimestampSeconds(undefined), null);
+
+  let getBlockCalls = 0;
+  const mockClient = {
+    getBlock: async ({ blockNumber }: { blockNumber: bigint }) => {
+      getBlockCalls++;
+      return { timestamp: 1700000000n + blockNumber } as any;
+    },
+  };
+
+  // Uses log.blockTimestamp directly with zero RPC calls
+  const fromLog = await resolveBlockTimestamp(
+    { blockTimestamp: 1766644110n, blockNumber: 123n },
+    "arbitrum",
+    mockClient,
+  );
+  assert.equal(fromLog, 1766644110);
+  assert.equal(getBlockCalls, 0);
+
+  // Missing blockTimestamp falls back to getBlock and caches
+  const fromRpc1 = await resolveBlockTimestamp(
+    { blockNumber: 500n },
+    "arbitrum",
+    mockClient,
+  );
+  assert.equal(fromRpc1, 1700000500);
+  assert.equal(getBlockCalls, 1);
+
+  const fromRpc2 = await resolveBlockTimestamp(
+    { blockNumber: 500n },
+    "arbitrum",
+    mockClient,
+  );
+  assert.equal(fromRpc2, 1700000500);
+  assert.equal(getBlockCalls, 1);
 });
 
 test("enrichMorphoLogs caches market tokens and propagates RPC failures", async () => {
